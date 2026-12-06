@@ -21,7 +21,7 @@ public:
 
 private:
     static unsigned int murmurhash2(const void *key, int len, const unsigned int seed);
-    int test_bit_set_bit(unsigned char *buf, unsigned int bit, int set_bit);
+    int test_bit_set_bit(unsigned char *buf, unsigned long long int bit, int set_bit);
     int bloom_check_add(const void *buffer, int len, int add);
 
 private:

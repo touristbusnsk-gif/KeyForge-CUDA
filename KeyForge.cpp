@@ -901,16 +901,11 @@ void KeyForge::FindKeyGPU(TH_PARAM * ph)
 	while (ok && !endOfSearch) {
 
 		bool doRKey = ph->rKeyRequest;
-		if (doRKey && searchMode != (int)SEARCH_MODE_SA) {
-			getGPUStartingKeys(tRangeStart, tRangeEnd, g->GetGroupSize(), nbThread, keys, p);
-			ok = g->SetKeys(p);
-			ph->rKeyRequest = false;
-		}
 
 		// Call kernel
 		switch (searchMode) {
 		case (int)SEARCH_MODE_MA:
-			ok = g->LaunchSEARCH_MODE_MA(found, false);
+			ok = g->LaunchSEARCH_MODE_MA(found, false, !doRKey);
 			for (int i = 0; i < (int)found.size() && !endOfSearch; i++) {
 				ITEM it = found[i];
 				std::string addr = secp->GetAddress(it.mode, it.hash);
@@ -920,7 +915,7 @@ void KeyForge::FindKeyGPU(TH_PARAM * ph)
 			}
 			break;
 		case (int)SEARCH_MODE_MX:
-			ok = g->LaunchSEARCH_MODE_MX(found, false);
+			ok = g->LaunchSEARCH_MODE_MX(found, false, !doRKey);
 			for (int i = 0; i < (int)found.size() && !endOfSearch; i++) {
 				ITEM it = found[i];
 				//Point pk;
@@ -942,7 +937,7 @@ void KeyForge::FindKeyGPU(TH_PARAM * ph)
 			}
 			break;
 		case (int)SEARCH_MODE_SX:
-			ok = g->LaunchSEARCH_MODE_SX(found, false);
+			ok = g->LaunchSEARCH_MODE_SX(found, false, !doRKey);
 			for (int i = 0; i < (int)found.size() && !endOfSearch; i++) {
 				ITEM it = found[i];
 				//Point pk;
@@ -959,7 +954,7 @@ void KeyForge::FindKeyGPU(TH_PARAM * ph)
 
 		if (ok) {
 			counters[thId] += (uint64_t)(STEP_SIZE)*nbThread; // Point
-			if (doRKey && searchMode == (int)SEARCH_MODE_SA) {
+			if (doRKey) {
 				if (!endOfSearch) {
 					getGPUStartingKeys(tRangeStart, tRangeEnd, g->GetGroupSize(), nbThread, keys, p);
 					ok = g->SetKeys(p);

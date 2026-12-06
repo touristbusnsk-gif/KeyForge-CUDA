@@ -237,11 +237,11 @@ const unsigned char *Bloom::get_bf()
     return _bf;
 }
 
-int Bloom::test_bit_set_bit(unsigned char *buf, unsigned int bit, int set_bit)
+int Bloom::test_bit_set_bit(unsigned char *buf, unsigned long long int bit, int set_bit)
 {
-    unsigned int byte = bit >> 3;
+    unsigned long long int byte = bit >> 3;
     unsigned char c = buf[byte];        // expensive memory access
-    unsigned char mask = 1 << (bit % 8);
+    unsigned char mask = 1u << (bit & 7ULL);
 
     if (c & mask) {
         return 1;
@@ -263,11 +263,11 @@ int Bloom::bloom_check_add(const void *buffer, int len, int add)
     unsigned char hits = 0;
     unsigned int a = murmurhash2(buffer, len, 0x9747b28c);
     unsigned int b = murmurhash2(buffer, len, a);
-    unsigned int x;
+    unsigned long long int x;
     unsigned char i;
 
     for (i = 0; i < _hashes; i++) {
-        x = (a + b * i) % _bits;
+        x = ((unsigned long long int)a + (unsigned long long int)b * (unsigned long long int)i) % _bits;
         if (test_bit_set_bit(_bf, x, add)) {
             hits++;
         } else if (!add) {

@@ -32,6 +32,7 @@ CUDA       = /usr
 NVCC       = /usr/bin/nvcc
 ccap       = $(shell echo $(CCAP) | tr -d '.')
 MAXREG    ?= 128
+GRPSIZE   ?= 2048
 
 ifdef CCAP
 GENCODE    = -gencode=arch=compute_$(ccap),code=sm_$(ccap)
@@ -43,16 +44,16 @@ WARNFLAGS  = -Wall -Wextra -Wno-unused-parameter -Wno-write-strings
 
 ifdef gpu
 ifdef debug
-CXXFLAGS   = -std=c++17 -DWITHGPU -m64 -mssse3 $(WARNFLAGS) -g -I. -I$(CUDA)/include
+CXXFLAGS   = -std=c++17 -DGRP_SIZE=$(GRPSIZE) -DWITHGPU -m64 -mssse3 $(WARNFLAGS) -g -I. -I$(CUDA)/include
 else
-CXXFLAGS   = -std=c++17 -DWITHGPU -m64 -mssse3 $(WARNFLAGS) -O2 -fno-strict-aliasing -I. -I$(CUDA)/include
+CXXFLAGS   = -std=c++17 -DGRP_SIZE=$(GRPSIZE) -DWITHGPU -m64 -mssse3 $(WARNFLAGS) -O2 -fno-strict-aliasing -I. -I$(CUDA)/include
 endif
 LFLAGS     = -lgmp -lpthread -L$(CUDA)/lib64 -L/usr/lib/x86_64-linux-gnu -lcudart
 else
 ifdef debug
-CXXFLAGS   = -std=c++17 -m64 -mssse3 $(WARNFLAGS) -g -I. -I$(CUDA)/include
+CXXFLAGS   = -std=c++17 -DGRP_SIZE=$(GRPSIZE) -m64 -mssse3 $(WARNFLAGS) -g -I. -I$(CUDA)/include
 else
-CXXFLAGS   = -std=c++17 -m64 -mssse3 $(WARNFLAGS) -O2 -fno-strict-aliasing -I. -I$(CUDA)/include
+CXXFLAGS   = -std=c++17 -DGRP_SIZE=$(GRPSIZE) -m64 -mssse3 $(WARNFLAGS) -O2 -fno-strict-aliasing -I. -I$(CUDA)/include
 endif
 LFLAGS     = -lgmp -lpthread
 endif
@@ -60,10 +61,10 @@ endif
 ifdef gpu
 ifdef debug
 $(OBJDIR)/GPU/GPUEngine.o: GPU/GPUEngine.cu
-	$(NVCC) -G -maxrregcount=0 --ptxas-options=-v --compile -allow-unsupported-compiler --compiler-options -fPIC -m64 -g -I$(CUDA)/include $(GENCODE) -o $(OBJDIR)/GPU/GPUEngine.o -c GPU/GPUEngine.cu
+	$(NVCC) -G -maxrregcount=0 -DGRP_SIZE=$(GRPSIZE) --ptxas-options=-v --compile -allow-unsupported-compiler --compiler-options -fPIC -m64 -g -I$(CUDA)/include $(GENCODE) -o $(OBJDIR)/GPU/GPUEngine.o -c GPU/GPUEngine.cu
 else
 $(OBJDIR)/GPU/GPUEngine.o: GPU/GPUEngine.cu
-	$(NVCC) -maxrregcount=$(MAXREG) --ptxas-options=-v --compile -allow-unsupported-compiler --compiler-options -fPIC -m64 -O3 -I$(CUDA)/include $(GENCODE) -o $(OBJDIR)/GPU/GPUEngine.o -c GPU/GPUEngine.cu
+	$(NVCC) -maxrregcount=$(MAXREG) -DGRP_SIZE=$(GRPSIZE) --ptxas-options=-v --compile -allow-unsupported-compiler --compiler-options -fPIC -m64 -O3 -I$(CUDA)/include $(GENCODE) -o $(OBJDIR)/GPU/GPUEngine.o -c GPU/GPUEngine.cu
 endif
 endif
 

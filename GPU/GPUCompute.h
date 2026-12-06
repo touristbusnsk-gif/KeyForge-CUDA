@@ -18,6 +18,9 @@
 #include <device_atomic_functions.h>
 #include <cuda_runtime.h>
 
+static_assert(STEP_SIZE % GRP_SIZE == 0, "STEP_SIZE must be a multiple of GRP_SIZE");
+static_assert(STEP_SIZE <= 65535, "STEP_SIZE must fit in uint16_t incr");
+
 __device__ uint64_t* _2Gnx = NULL;
 __device__ uint64_t* _2Gny = NULL;
 
@@ -26,11 +29,11 @@ __device__ uint64_t* Gy = NULL;
 
 // ---------------------------------------------------------------------------------------
 
-__device__ int Test_Bit_Set_Bit(const uint8_t* buf, uint32_t bit)
+__device__ int Test_Bit_Set_Bit(const uint8_t* buf, uint64_t bit)
 {
-	uint32_t byte = bit >> 3;
+	uint64_t byte = bit >> 3;
 	uint8_t c = buf[byte];        // expensive memory access
-	uint8_t mask = 1 << (bit % 8);
+	uint8_t mask = 1u << (bit & 7ULL);
 
 	if (c & mask) {
 		return 1;
@@ -84,10 +87,10 @@ __device__ int BloomCheck(const uint32_t* hash, const uint8_t* inputBloomLookUp,
 	uint8_t hits = 0;
 	uint32_t a = MurMurHash2((uint8_t*)hash, K_LENGTH, 0x9747b28c);
 	uint32_t b = MurMurHash2((uint8_t*)hash, K_LENGTH, a);
-	uint32_t x;
+	uint64_t x;
 	uint8_t i;
 	for (i = 0; i < BLOOM_HASHES; i++) {
-		x = (a + b * i) % BLOOM_BITS;
+		x = ((uint64_t)a + (uint64_t)b * (uint64_t)i) % BLOOM_BITS;
 		if (Test_Bit_Set_Bit(inputBloomLookUp, x)) {
 			hits++;
 		}
@@ -236,7 +239,7 @@ __device__ __noinline__ void CheckPointSEARCH_MODE_SX(uint32_t* _h, int32_t incr
 #define CHECK_POINT_SEARCH_MODE_MA(_h,incr,mode)  CheckPointSEARCH_MODE_MA(_h,incr,mode,bloomLookUp,BLOOM_BITS,BLOOM_HASHES,maxFound,out)
 
 __device__ __noinline__ void CheckHashCompSEARCH_MODE_MA(uint64_t* px, uint8_t isOdd, int32_t incr,
-	uint8_t* bloomLookUp, int BLOOM_BITS, uint8_t BLOOM_HASHES, uint32_t maxFound, uint32_t* out)
+	uint8_t* bloomLookUp, uint64_t BLOOM_BITS, uint8_t BLOOM_HASHES, uint32_t maxFound, uint32_t* out)
 {
 	uint32_t h[5];
 	_GetHash160Comp(px, isOdd, (uint8_t*)h);
@@ -257,7 +260,7 @@ __device__ __noinline__ void CheckHashCompSEARCH_MODE_SA(uint64_t* px, uint8_t i
 // -----------------------------------------------------------------------------------------
 
 __device__ __noinline__ void CheckHashUnCompSEARCH_MODE_MA(uint64_t* px, uint64_t* py, int32_t incr,
-	uint8_t* bloomLookUp, int BLOOM_BITS, uint8_t BLOOM_HASHES, uint32_t maxFound, uint32_t* out)
+	uint8_t* bloomLookUp, uint64_t BLOOM_BITS, uint8_t BLOOM_HASHES, uint32_t maxFound, uint32_t* out)
 {
 	uint32_t h[5];
 	_GetHash160(px, py, (uint8_t*)h);
@@ -277,7 +280,7 @@ __device__ __noinline__ void CheckHashUnCompSEARCH_MODE_SA(uint64_t* px, uint64_
 // -----------------------------------------------------------------------------------------
 
 __device__ __noinline__ void CheckHashSEARCH_MODE_MA(uint32_t mode, uint64_t* px, uint64_t* py, int32_t incr,
-	uint8_t* bloomLookUp, int BLOOM_BITS, uint8_t BLOOM_HASHES, uint32_t maxFound, uint32_t* out)
+	uint8_t* bloomLookUp, uint64_t BLOOM_BITS, uint8_t BLOOM_HASHES, uint32_t maxFound, uint32_t* out)
 {
 	switch (mode) {
 	case SEARCH_COMPRESSED:
@@ -298,7 +301,7 @@ __device__ __noinline__ void CheckHashSEARCH_MODE_MA(uint32_t mode, uint64_t* px
 #define CHECK_POINT_SEARCH_MODE_MX(_h,incr,mode)  CheckPointSEARCH_MODE_MX(_h,incr,mode,bloomLookUp,BLOOM_BITS,BLOOM_HASHES,maxFound,out)
 
 __device__ __noinline__ void CheckPubCompSEARCH_MODE_MX(uint64_t* px, uint8_t isOdd, int32_t incr,
-	uint8_t* bloomLookUp, int BLOOM_BITS, uint8_t BLOOM_HASHES, uint32_t maxFound, uint32_t* out)
+	uint8_t* bloomLookUp, uint64_t BLOOM_BITS, uint8_t BLOOM_HASHES, uint32_t maxFound, uint32_t* out)
 {
 	uint32_t h[8];
 	uint32_t* x32 = (uint32_t*)(px);
@@ -340,7 +343,7 @@ __device__ __noinline__ void CheckPubCompSEARCH_MODE_SX(uint64_t* px, uint8_t is
 // ---------------------------------------------------------------------------------------
 
 __device__ __noinline__ void CheckPubSEARCH_MODE_MX(uint32_t mode, uint64_t* px, uint64_t* py, int32_t incr,
-	uint8_t* bloomLookUp, int BLOOM_BITS, uint8_t BLOOM_HASHES, uint32_t maxFound, uint32_t* out)
+	uint8_t* bloomLookUp, uint64_t BLOOM_BITS, uint8_t BLOOM_HASHES, uint32_t maxFound, uint32_t* out)
 {
 
 	if (mode == SEARCH_COMPRESSED) {
@@ -370,7 +373,7 @@ __device__ __noinline__ void CheckPubSEARCH_MODE_SX(uint32_t mode, uint64_t* px,
 #define CHECK_HASH_SEARCH_MODE_MA(incr) CheckHashSEARCH_MODE_MA(mode, px, py, incr, bloomLookUp, BLOOM_BITS, BLOOM_HASHES, maxFound, out)
 
 __device__ void ComputeKeysSEARCH_MODE_MA(uint32_t mode, uint64_t* startx, uint64_t* starty,
-	uint8_t* bloomLookUp, int BLOOM_BITS, uint8_t BLOOM_HASHES, uint32_t maxFound, uint32_t* out)
+	uint8_t* bloomLookUp, uint64_t BLOOM_BITS, uint8_t BLOOM_HASHES, uint32_t maxFound, uint32_t* out)
 {
 
 	uint64_t dx[GRP_SIZE / 2 + 1][4];
@@ -387,6 +390,10 @@ __device__ void ComputeKeysSEARCH_MODE_MA(uint32_t mode, uint64_t* startx, uint6
 	__syncthreads();
 	Load256A(sx, startx);
 	Load256A(sy, starty);
+
+#pragma unroll
+	for (uint32_t g = 0; g < (STEP_SIZE / GRP_SIZE); g++) {
+	const int32_t baseIncr = (int32_t)(g * GRP_SIZE);
 	Load256(px, sx);
 	Load256(py, sy);
 
@@ -404,7 +411,7 @@ __device__ void ComputeKeysSEARCH_MODE_MA(uint32_t mode, uint64_t* startx, uint6
 	// We compute key in the positive and negative way from the center of the group
 
 	// Check starting point
-	CHECK_HASH_SEARCH_MODE_MA(GRP_SIZE / 2);
+	CHECK_HASH_SEARCH_MODE_MA(baseIncr + GRP_SIZE / 2);
 
 	ModNeg256(pyn, py);
 
@@ -425,7 +432,7 @@ __device__ void ComputeKeysSEARCH_MODE_MA(uint32_t mode, uint64_t* startx, uint6
 		_ModMult(py, _s);                        // py = - s*(ret.x-p2.x)
 		ModSub256(py, Gy + 4 * i);               // py = - p2.y - s*(ret.x-p2.x);
 
-		CHECK_HASH_SEARCH_MODE_MA(GRP_SIZE / 2 + (i + 1));
+		CHECK_HASH_SEARCH_MODE_MA(baseIncr + GRP_SIZE / 2 + (i + 1));
 
 		// P = StartPoint - i*G, if (x,y) = i*G then (x,-y) = -i*G
 		Load256(px, sx);
@@ -441,7 +448,7 @@ __device__ void ComputeKeysSEARCH_MODE_MA(uint32_t mode, uint64_t* startx, uint6
 		_ModMult(py, _s);                       // py = s*(ret.x-p2.x)
 		ModSub256(py, Gy + 4 * i, py);          // py = - p2.y - s*(ret.x-p2.x);
 
-		CHECK_HASH_SEARCH_MODE_MA(GRP_SIZE / 2 - (i + 1));
+		CHECK_HASH_SEARCH_MODE_MA(baseIncr + GRP_SIZE / 2 - (i + 1));
 
 	}
 
@@ -461,7 +468,7 @@ __device__ void ComputeKeysSEARCH_MODE_MA(uint32_t mode, uint64_t* startx, uint6
 	_ModMult(py, _s);                         // py = s*(ret.x-p2.x)
 	ModSub256(py, Gy + 4 * i, py);            // py = - p2.y - s*(ret.x-p2.x);
 
-	CHECK_HASH_SEARCH_MODE_MA(0);
+	CHECK_HASH_SEARCH_MODE_MA(baseIncr);
 
 	i++;
 
@@ -481,10 +488,14 @@ __device__ void ComputeKeysSEARCH_MODE_MA(uint32_t mode, uint64_t* startx, uint6
 	ModSub256(py, _2Gny);                 // py = - p2.y - s*(ret.x-p2.x);
 
 
+	Load256(sx, px);
+	Load256(sy, py);
+	}
+
 	// Update starting point
 	__syncthreads();
-	Store256A(startx, px);
-	Store256A(starty, py);
+	Store256A(startx, sx);
+	Store256A(starty, sy);
 
 }
 
@@ -553,127 +564,137 @@ __device__ void ComputeKeysCompSEARCH_MODE_SA(uint64_t* startx, uint64_t* starty
 	uint64_t _s[4];
 	uint64_t _p2[4];
 
-	// Load starting key
+	const uint32_t target2_adj = hash160[2] - 0x10325476ul;
+
+	// Load starting key once per kernel
 	__syncthreads();
 	Load256A(sx, startx);
 	Load256A(sy, starty);
-	Load256(px, sx);
-	Load256(py, sy);
 
-	// In-place Montgomery batch inversion (no second 32KB subp array!)
-	uint32_t i;
-	ModSub256(dx[0], Gx, sx);
-	for (i = 1; i <= HSIZE; i++) {
-		ModSub256(_s, Gx + 4 * i, sx);
-		_ModMult(dx[i], dx[i - 1], _s);
-	}
-	ModSub256(_s, _2Gnx, sx);
-	_ModMult(dx[HSIZE + 1], dx[HSIZE], _s);
+#pragma unroll
+	for (uint32_t g = 0; g < (STEP_SIZE / GRP_SIZE); g++) {
+		const int32_t baseIncr = (int32_t)(g * GRP_SIZE);
+		Load256(px, sx);
+		Load256(py, sy);
 
-	uint64_t inverse[5];
-	Load256(inverse, dx[HSIZE + 1]);
-	inverse[4] = 0;
-	_ModInv(inverse);
+		// In-place Montgomery batch inversion with register accumulator
+		uint32_t i;
+		ModSub256(_p2, Gx, sx);
+		Load256(dx[0], _p2);
+		for (i = 1; i <= HSIZE; i++) {
+			ModSub256(_s, Gx + 4 * i, sx);
+			_ModMult(_p2, _s);
+			Load256(dx[i], _p2);
+		}
+		ModSub256(_s, _2Gnx, sx);
+		_ModMult(_p2, _s);
 
-	_ModMult(_p2, dx[HSIZE], inverse);
-	ModSub256(_s, _2Gnx, sx);
-	_ModMult(inverse, _s);
-	Load256(dx[HSIZE + 1], _p2);
+		uint64_t inverse[5];
+		Load256(inverse, _p2);
+		inverse[4] = 0;
+		_ModInv(inverse);
 
-	for (i = HSIZE; i > 0; i--) {
-		_ModMult(_p2, dx[i - 1], inverse);
-		ModSub256(_s, Gx + 4 * i, sx);
+		_ModMult(_p2, dx[HSIZE], inverse);
+		ModSub256(_s, _2Gnx, sx);
 		_ModMult(inverse, _s);
-		Load256(dx[i], _p2);
-	}
-	Load256(dx[0], inverse);
+		Load256(dx[HSIZE + 1], _p2);
 
-	const uint32_t target2_adj = hash160[2] - 0x10325476ul;
+		for (i = HSIZE; i > 0; i--) {
+			_ModMult(_p2, dx[i - 1], inverse);
+			ModSub256(_s, Gx + 4 * i, sx);
+			_ModMult(inverse, _s);
+			Load256(dx[i], _p2);
+		}
+		Load256(dx[0], inverse);
 
-	// Check starting point
-	CheckHashCompFast_SA(px, (uint8_t)(py[0] & 1), GRP_SIZE / 2, target2_adj, hash160, maxFound, out);
+		// Check center point
+		CheckHashCompFast_SA(px, (uint8_t)(py[0] & 1), baseIncr + GRP_SIZE / 2, target2_adj, hash160, maxFound, out);
 
-	uint64_t pyn[4];
-	ModNeg256(pyn, sy);
+		uint64_t pyn[4];
+		ModNeg256(pyn, sy);
 
-	for (i = 0; i < HSIZE; i++) {
-		uint64_t gx[4], gy[4], inv_dx[4];
-		const uint64_t* gxPtr = Gx + 4 * i;
-		const uint64_t* gyPtr = Gy + 4 * i;
-		gx[0] = __ldg(gxPtr + 0); gx[1] = __ldg(gxPtr + 1);
-		gx[2] = __ldg(gxPtr + 2); gx[3] = __ldg(gxPtr + 3);
-		gy[0] = __ldg(gyPtr + 0); gy[1] = __ldg(gyPtr + 1);
-		gy[2] = __ldg(gyPtr + 2); gy[3] = __ldg(gyPtr + 3);
-		Load256(inv_dx, dx[i]);
+		for (i = 0; i < HSIZE; i++) {
+			uint64_t gx[4], gy[4], inv_dx[4];
+			const uint64_t* gxPtr = Gx + 4 * i;
+			const uint64_t* gyPtr = Gy + 4 * i;
+			gx[0] = __ldg(gxPtr + 0); gx[1] = __ldg(gxPtr + 1);
+			gx[2] = __ldg(gxPtr + 2); gx[3] = __ldg(gxPtr + 3);
+			gy[0] = __ldg(gyPtr + 0); gy[1] = __ldg(gyPtr + 1);
+			gy[2] = __ldg(gyPtr + 2); gy[3] = __ldg(gyPtr + 3);
+			Load256(inv_dx, dx[i]);
 
-		// P = StartPoint + (i+1)*G
-		ModSub256(dy, gy, sy);
-		_ModMult(_s, dy, inv_dx);
+			// P = StartPoint + (i+1)*G
+			ModSub256(dy, gy, sy);
+			_ModMult(_s, dy, inv_dx);
+			_ModSqr(_p2, _s);
+
+			ModSub256(px, _p2, sx);
+			ModSub256(px, gx);
+
+			ModSub256(py, gx, px);
+			_ModMult(py, _s);
+			ModSub256(py, gy);
+
+			CheckHashCompFast_SA(px, (uint8_t)(py[0] & 1), baseIncr + GRP_SIZE / 2 + (i + 1), target2_adj, hash160, maxFound, out);
+
+			// P = StartPoint - (i+1)*G
+			ModSub256(dy, pyn, gy);
+			_ModMult(_s, dy, inv_dx);
+			_ModSqr(_p2, _s);
+
+			ModSub256(px, _p2, sx);
+			ModSub256(px, gx);
+
+			ModSub256(py, px, gx);
+			_ModMult(py, _s);
+			ModSub256(py, gy, py);
+
+			CheckHashCompFast_SA(px, (uint8_t)(py[0] & 1), baseIncr + GRP_SIZE / 2 - (i + 1), target2_adj, hash160, maxFound, out);
+		}
+
+		// First point (startP - (GRP_SIZE/2)*G)
+		Load256(px, sx);
+		Load256(py, sy);
+		ModNeg256(dy, Gy + 4 * i);
+		ModSub256(dy, py);
+
+		_ModMult(_s, dy, dx[i]);
 		_ModSqr(_p2, _s);
 
-		ModSub256(px, _p2, sx);
-		ModSub256(px, gx);
+		ModSub256(px, _p2, px);
+		ModSub256(px, Gx + 4 * i);
 
-		ModSub256(py, gx, px);
+		ModSub256(py, px, Gx + 4 * i);
 		_ModMult(py, _s);
-		ModSub256(py, gy);
+		ModSub256(py, Gy + 4 * i, py);
 
-		CheckHashCompFast_SA(px, (uint8_t)(py[0] & 1), GRP_SIZE / 2 + (i + 1), target2_adj, hash160, maxFound, out);
+		CheckHashCompFast_SA(px, (uint8_t)(py[0] & 1), baseIncr, target2_adj, hash160, maxFound, out);
 
-		// P = StartPoint - (i+1)*G
-		ModSub256(dy, pyn, gy);
-		_ModMult(_s, dy, inv_dx);
+		i++;
+
+		// Next start point (startP + GRP_SIZE*G)
+		Load256(px, sx);
+		Load256(py, sy);
+		ModSub256(dy, _2Gny, py);
+
+		_ModMult(_s, dy, dx[i]);
 		_ModSqr(_p2, _s);
 
-		ModSub256(px, _p2, sx);
-		ModSub256(px, gx);
+		ModSub256(px, _p2, px);
+		ModSub256(px, _2Gnx);
 
-		ModSub256(py, px, gx);
+		ModSub256(py, _2Gnx, px);
 		_ModMult(py, _s);
-		ModSub256(py, gy, py);
+		ModSub256(py, _2Gny);
 
-		CheckHashCompFast_SA(px, (uint8_t)(py[0] & 1), GRP_SIZE / 2 - (i + 1), target2_adj, hash160, maxFound, out);
+		Load256(sx, px);
+		Load256(sy, py);
 	}
-
-	// First point (startP - (GRP_SIZE/2)*G)
-	Load256(px, sx);
-	Load256(py, sy);
-	ModNeg256(dy, Gy + 4 * i);
-	ModSub256(dy, py);
-
-	_ModMult(_s, dy, dx[i]);
-	_ModSqr(_p2, _s);
-
-	ModSub256(px, _p2, px);
-	ModSub256(px, Gx + 4 * i);
-
-	ModSub256(py, px, Gx + 4 * i);
-	_ModMult(py, _s);
-	ModSub256(py, Gy + 4 * i, py);
-
-	CheckHashCompFast_SA(px, (uint8_t)(py[0] & 1), 0, target2_adj, hash160, maxFound, out);
-
-	i++;
-
-	// Next start point (startP + GRP_SIZE*G)
-	Load256(px, sx);
-	Load256(py, sy);
-	ModSub256(dy, _2Gny, py);
-
-	_ModMult(_s, dy, dx[i]);
-	_ModSqr(_p2, _s);
-
-	ModSub256(px, _p2, px);
-	ModSub256(px, _2Gnx);
-
-	ModSub256(py, _2Gnx, px);
-	_ModMult(py, _s);
-	ModSub256(py, _2Gny);
 
 	// Update starting point
 	__syncthreads();
-	Store256A(startx, px);
-	Store256A(starty, py);
+	Store256A(startx, sx);
+	Store256A(starty, sy);
 }
 
 __device__ void ComputeKeysSEARCH_MODE_SA(uint32_t mode, uint64_t* startx, uint64_t* starty,
@@ -694,6 +715,10 @@ __device__ void ComputeKeysSEARCH_MODE_SA(uint32_t mode, uint64_t* startx, uint6
 	__syncthreads();
 	Load256A(sx, startx);
 	Load256A(sy, starty);
+
+#pragma unroll
+	for (uint32_t g = 0; g < (STEP_SIZE / GRP_SIZE); g++) {
+	const int32_t baseIncr = (int32_t)(g * GRP_SIZE);
 	Load256(px, sx);
 	Load256(py, sy);
 
@@ -711,7 +736,7 @@ __device__ void ComputeKeysSEARCH_MODE_SA(uint32_t mode, uint64_t* startx, uint6
 	// We compute key in the positive and negative way from the center of the group
 
 	// Check starting point
-	CHECK_HASH_SEARCH_MODE_SA(GRP_SIZE / 2);
+	CHECK_HASH_SEARCH_MODE_SA(baseIncr + GRP_SIZE / 2);
 
 	ModNeg256(pyn, py);
 
@@ -732,7 +757,7 @@ __device__ void ComputeKeysSEARCH_MODE_SA(uint32_t mode, uint64_t* startx, uint6
 		_ModMult(py, _s);                    // py = - s*(ret.x-p2.x)
 		ModSub256(py, Gy + 4 * i);           // py = - p2.y - s*(ret.x-p2.x);
 
-		CHECK_HASH_SEARCH_MODE_SA(GRP_SIZE / 2 + (i + 1));
+		CHECK_HASH_SEARCH_MODE_SA(baseIncr + GRP_SIZE / 2 + (i + 1));
 
 		// P = StartPoint - i*G, if (x,y) = i*G then (x,-y) = -i*G
 		Load256(px, sx);
@@ -748,7 +773,7 @@ __device__ void ComputeKeysSEARCH_MODE_SA(uint32_t mode, uint64_t* startx, uint6
 		_ModMult(py, _s);                   // py = s*(ret.x-p2.x)
 		ModSub256(py, Gy + 4 * i, py);      // py = - p2.y - s*(ret.x-p2.x);
 
-		CHECK_HASH_SEARCH_MODE_SA(GRP_SIZE / 2 - (i + 1));
+		CHECK_HASH_SEARCH_MODE_SA(baseIncr + GRP_SIZE / 2 - (i + 1));
 
 	}
 
@@ -768,7 +793,7 @@ __device__ void ComputeKeysSEARCH_MODE_SA(uint32_t mode, uint64_t* startx, uint6
 	_ModMult(py, _s);                     // py = s*(ret.x-p2.x)
 	ModSub256(py, Gy + 4 * i, py);        // py = - p2.y - s*(ret.x-p2.x);
 
-	CHECK_HASH_SEARCH_MODE_SA(0);
+	CHECK_HASH_SEARCH_MODE_SA(baseIncr);
 
 	i++;
 
@@ -787,10 +812,14 @@ __device__ void ComputeKeysSEARCH_MODE_SA(uint32_t mode, uint64_t* startx, uint6
 	_ModMult(py, _s);                    // py = - s*(ret.x-p2.x)
 	ModSub256(py, _2Gny);                // py = - p2.y - s*(ret.x-p2.x);
 
+	Load256(sx, px);
+	Load256(sy, py);
+	}
+
 	// Update starting point
 	__syncthreads();
-	Store256A(startx, px);
-	Store256A(starty, py);
+	Store256A(startx, sx);
+	Store256A(starty, sy);
 
 }
 
@@ -801,7 +830,7 @@ __device__ void ComputeKeysSEARCH_MODE_SA(uint32_t mode, uint64_t* startx, uint6
 #define CHECK_PUB_SEARCH_MODE_MX(incr) CheckPubSEARCH_MODE_MX(mode, px, py, incr, bloomLookUp, BLOOM_BITS, BLOOM_HASHES, maxFound, out)
 
 __device__ void ComputeKeysSEARCH_MODE_MX(uint32_t mode, uint64_t* startx, uint64_t* starty,
-	uint8_t* bloomLookUp, int BLOOM_BITS, uint8_t BLOOM_HASHES, uint32_t maxFound, uint32_t* out)
+	uint8_t* bloomLookUp, uint64_t BLOOM_BITS, uint8_t BLOOM_HASHES, uint32_t maxFound, uint32_t* out)
 {
 
 	uint64_t dx[GRP_SIZE / 2 + 1][4];
@@ -818,6 +847,10 @@ __device__ void ComputeKeysSEARCH_MODE_MX(uint32_t mode, uint64_t* startx, uint6
 	__syncthreads();
 	Load256A(sx, startx);
 	Load256A(sy, starty);
+
+#pragma unroll
+	for (uint32_t g = 0; g < (STEP_SIZE / GRP_SIZE); g++) {
+	const int32_t baseIncr = (int32_t)(g * GRP_SIZE);
 	Load256(px, sx);
 	Load256(py, sy);
 
@@ -835,7 +868,7 @@ __device__ void ComputeKeysSEARCH_MODE_MX(uint32_t mode, uint64_t* startx, uint6
 	// We compute key in the positive and negative way from the center of the group
 
 	// Check starting point
-	CHECK_PUB_SEARCH_MODE_MX(GRP_SIZE / 2);
+	CHECK_PUB_SEARCH_MODE_MX(baseIncr + GRP_SIZE / 2);
 
 	ModNeg256(pyn, py);
 
@@ -856,7 +889,7 @@ __device__ void ComputeKeysSEARCH_MODE_MX(uint32_t mode, uint64_t* startx, uint6
 		_ModMult(py, _s);                        // py = - s*(ret.x-p2.x)
 		ModSub256(py, Gy + 4 * i);               // py = - p2.y - s*(ret.x-p2.x);
 
-		CHECK_PUB_SEARCH_MODE_MX(GRP_SIZE / 2 + (i + 1));
+		CHECK_PUB_SEARCH_MODE_MX(baseIncr + GRP_SIZE / 2 + (i + 1));
 
 		// P = StartPoint - i*G, if (x,y) = i*G then (x,-y) = -i*G
 		Load256(px, sx);
@@ -872,7 +905,7 @@ __device__ void ComputeKeysSEARCH_MODE_MX(uint32_t mode, uint64_t* startx, uint6
 		_ModMult(py, _s);                       // py = s*(ret.x-p2.x)
 		ModSub256(py, Gy + 4 * i, py);          // py = - p2.y - s*(ret.x-p2.x);
 
-		CHECK_PUB_SEARCH_MODE_MX(GRP_SIZE / 2 - (i + 1));
+		CHECK_PUB_SEARCH_MODE_MX(baseIncr + GRP_SIZE / 2 - (i + 1));
 
 	}
 
@@ -892,7 +925,7 @@ __device__ void ComputeKeysSEARCH_MODE_MX(uint32_t mode, uint64_t* startx, uint6
 	_ModMult(py, _s);                  // py = s*(ret.x-p2.x)
 	ModSub256(py, Gy + 4 * i, py);     // py = - p2.y - s*(ret.x-p2.x);
 
-	CHECK_PUB_SEARCH_MODE_MX(0);
+	CHECK_PUB_SEARCH_MODE_MX(baseIncr);
 
 	i++;
 
@@ -911,10 +944,14 @@ __device__ void ComputeKeysSEARCH_MODE_MX(uint32_t mode, uint64_t* startx, uint6
 	_ModMult(py, _s);                 // py = - s*(ret.x-p2.x)
 	ModSub256(py, _2Gny);             // py = - p2.y - s*(ret.x-p2.x);
 
+	Load256(sx, px);
+	Load256(sy, py);
+	}
+
 	// Update starting point
 	__syncthreads();
-	Store256A(startx, px);
-	Store256A(starty, py);
+	Store256A(startx, sx);
+	Store256A(starty, sy);
 
 }
 
@@ -940,6 +977,10 @@ __device__ void ComputeKeysSEARCH_MODE_SX(uint32_t mode, uint64_t* startx, uint6
 	__syncthreads();
 	Load256A(sx, startx);
 	Load256A(sy, starty);
+
+#pragma unroll
+	for (uint32_t g = 0; g < (STEP_SIZE / GRP_SIZE); g++) {
+	const int32_t baseIncr = (int32_t)(g * GRP_SIZE);
 	Load256(px, sx);
 	Load256(py, sy);
 
@@ -957,7 +998,7 @@ __device__ void ComputeKeysSEARCH_MODE_SX(uint32_t mode, uint64_t* startx, uint6
 	// We compute key in the positive and negative way from the center of the group
 
 	// Check starting point
-	CHECK_PUB_SEARCH_MODE_SX(GRP_SIZE / 2);
+	CHECK_PUB_SEARCH_MODE_SX(baseIncr + GRP_SIZE / 2);
 
 	ModNeg256(pyn, py);
 
@@ -978,7 +1019,7 @@ __device__ void ComputeKeysSEARCH_MODE_SX(uint32_t mode, uint64_t* startx, uint6
 		_ModMult(py, _s);                  // py = - s*(ret.x-p2.x)
 		ModSub256(py, Gy + 4 * i);         // py = - p2.y - s*(ret.x-p2.x);
 
-		CHECK_PUB_SEARCH_MODE_SX(GRP_SIZE / 2 + (i + 1));
+		CHECK_PUB_SEARCH_MODE_SX(baseIncr + GRP_SIZE / 2 + (i + 1));
 
 		// P = StartPoint - i*G, if (x,y) = i*G then (x,-y) = -i*G
 		Load256(px, sx);
@@ -994,7 +1035,7 @@ __device__ void ComputeKeysSEARCH_MODE_SX(uint32_t mode, uint64_t* startx, uint6
 		_ModMult(py, _s);                  // py = s*(ret.x-p2.x)
 		ModSub256(py, Gy + 4 * i, py);     // py = - p2.y - s*(ret.x-p2.x);
 
-		CHECK_PUB_SEARCH_MODE_SX(GRP_SIZE / 2 - (i + 1));
+		CHECK_PUB_SEARCH_MODE_SX(baseIncr + GRP_SIZE / 2 - (i + 1));
 
 	}
 
@@ -1014,7 +1055,7 @@ __device__ void ComputeKeysSEARCH_MODE_SX(uint32_t mode, uint64_t* startx, uint6
 	_ModMult(py, _s);                  // py = s*(ret.x-p2.x)
 	ModSub256(py, Gy + 4 * i, py);     // py = - p2.y - s*(ret.x-p2.x);
 
-	CHECK_PUB_SEARCH_MODE_SX(0);
+	CHECK_PUB_SEARCH_MODE_SX(baseIncr);
 
 	i++;
 
@@ -1033,10 +1074,14 @@ __device__ void ComputeKeysSEARCH_MODE_SX(uint32_t mode, uint64_t* startx, uint6
 	_ModMult(py, _s);                  // py = - s*(ret.x-p2.x)
 	ModSub256(py, _2Gny);              // py = - p2.y - s*(ret.x-p2.x);
 
+	Load256(sx, px);
+	Load256(sy, py);
+	}
+
 	// Update starting point
 	__syncthreads();
-	Store256A(startx, px);
-	Store256A(starty, py);
+	Store256A(startx, sx);
+	Store256A(starty, sy);
 
 }
 

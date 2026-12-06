@@ -20,7 +20,9 @@
 // ---------------------------------------------------------------------------------
 
 
-#define GRP_SIZE (1024*2)
+#ifndef GRP_SIZE
+#define GRP_SIZE 1024
+#endif
 
 
 
@@ -281,7 +283,7 @@ __device__ void MulP(uint64_t *r, uint64_t a)
 
 // ---------------------------------------------------------------------------------------
 
-__device__ void ModNeg256(uint64_t *r, uint64_t *a)
+__device__ void ModNeg256(uint64_t *r, const uint64_t *a)
 {
 
     uint64_t t[4];
@@ -315,7 +317,7 @@ __device__ void ModNeg256(uint64_t *r)
 
 // ---------------------------------------------------------------------------------------
 
-__device__ void ModSub256(uint64_t *r, uint64_t *a, uint64_t *b)
+__device__ void ModSub256(uint64_t *r, const uint64_t *a, const uint64_t *b)
 {
 
     uint64_t t;
@@ -338,7 +340,7 @@ __device__ void ModSub256(uint64_t *r, uint64_t *a, uint64_t *b)
 
 // ---------------------------------------------------------------------------------------
 
-__device__ void ModSub256(uint64_t *r, uint64_t *b)
+__device__ void ModSub256(uint64_t *r, const uint64_t *b)
 {
 
     uint64_t t;

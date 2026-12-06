@@ -46,7 +46,7 @@ inline void __cudaSafeCall(cudaError err, const char* file, const int line)
 // ---------------------------------------------------------------------------------------
 
 // mode multiple addresses
-__global__ void compute_keys_mode_ma(uint32_t mode, uint8_t* bloomLookUp, int BLOOM_BITS, uint8_t BLOOM_HASHES,
+__global__ void compute_keys_mode_ma(uint32_t mode, uint8_t* bloomLookUp, uint64_t BLOOM_BITS, uint8_t BLOOM_HASHES,
 	uint64_t* keys, uint32_t maxFound, uint32_t* found)
 {
 
@@ -56,7 +56,7 @@ __global__ void compute_keys_mode_ma(uint32_t mode, uint8_t* bloomLookUp, int BL
 
 }
 
-__global__ void compute_keys_comp_mode_ma(uint32_t mode, uint8_t* bloomLookUp, int BLOOM_BITS, uint8_t BLOOM_HASHES, uint64_t* keys,
+__global__ void compute_keys_comp_mode_ma(uint32_t mode, uint8_t* bloomLookUp, uint64_t BLOOM_BITS, uint8_t BLOOM_HASHES, uint64_t* keys,
 	uint32_t maxFound, uint32_t* found)
 {
 
@@ -86,7 +86,7 @@ __global__ void compute_keys_comp_mode_sa(uint32_t mode, uint32_t* hash160, uint
 }
 
 // mode multiple x points
-__global__ void compute_keys_comp_mode_mx(uint32_t mode, uint8_t* bloomLookUp, int BLOOM_BITS, uint8_t BLOOM_HASHES, uint64_t* keys,
+__global__ void compute_keys_comp_mode_mx(uint32_t mode, uint8_t* bloomLookUp, uint64_t BLOOM_BITS, uint8_t BLOOM_HASHES, uint64_t* keys,
 	uint32_t maxFound, uint32_t* found)
 {
 
@@ -175,6 +175,8 @@ GPUEngine::GPUEngine(Secp256K1* secp, int nbThreadGroup, int nbThreadPerGroup, i
 	this->TOTAL_COUNT = TOTAL_COUNT;
 
 	initialised = false;
+	this->syncEvent = nullptr;
+	this->inputKeyPinned = nullptr;
 
 	int deviceCount = 0;
 	CudaSafeCall(cudaGetDeviceCount(&deviceCount));
@@ -210,7 +212,7 @@ GPUEngine::GPUEngine(Secp256K1* secp, int nbThreadGroup, int nbThreadPerGroup, i
 	// Prefer L1 (We do not use __shared__ at all)
 	CudaSafeCall(cudaDeviceSetCacheConfig(cudaFuncCachePreferL1));
 
-	size_t stackSize = 49152;
+	size_t stackSize = (size_t)(GRP_SIZE / 2 + 1) * 32 + 16384;
 	CudaSafeCall(cudaDeviceSetLimit(cudaLimitStackSize, stackSize));
 
 	// Allocate memory
@@ -235,7 +237,9 @@ GPUEngine::GPUEngine(Secp256K1* secp, int nbThreadGroup, int nbThreadPerGroup, i
 
 	CudaSafeCall(cudaGetLastError());
 
-	compMode = SEARCH_COMPRESSED;
+	cudaEvent_t evt = nullptr;
+	CudaSafeCall(cudaEventCreateWithFlags(&evt, cudaEventBlockingSync | cudaEventDisableTiming));
+	this->syncEvent = (void*)evt;
 	initialised = true;
 
 }
@@ -253,6 +257,8 @@ GPUEngine::GPUEngine(Secp256K1* secp, int nbThreadGroup, int nbThreadPerGroup, i
 	this->rKey = rKey;
 
 	initialised = false;
+	this->syncEvent = nullptr;
+	this->inputKeyPinned = nullptr;
 
 	int deviceCount = 0;
 	CudaSafeCall(cudaGetDeviceCount(&deviceCount));
@@ -288,7 +294,7 @@ GPUEngine::GPUEngine(Secp256K1* secp, int nbThreadGroup, int nbThreadPerGroup, i
 	// Prefer L1 (We do not use __shared__ at all)
 	CudaSafeCall(cudaDeviceSetCacheConfig(cudaFuncCachePreferL1));
 
-	size_t stackSize = 49152;
+	size_t stackSize = (size_t)(GRP_SIZE / 2 + 1) * 32 + 16384;
 	CudaSafeCall(cudaDeviceSetLimit(cudaLimitStackSize, stackSize));
 
 	// Allocate memory
@@ -317,7 +323,9 @@ GPUEngine::GPUEngine(Secp256K1* secp, int nbThreadGroup, int nbThreadPerGroup, i
 
 	CudaSafeCall(cudaGetLastError());
 
-	compMode = SEARCH_COMPRESSED;
+	cudaEvent_t evt = nullptr;
+	CudaSafeCall(cudaEventCreateWithFlags(&evt, cudaEventBlockingSync | cudaEventDisableTiming));
+	this->syncEvent = (void*)evt;
 	initialised = true;
 
 }
@@ -326,77 +334,53 @@ GPUEngine::GPUEngine(Secp256K1* secp, int nbThreadGroup, int nbThreadPerGroup, i
 
 void GPUEngine::InitGenratorTable(Secp256K1* secp)
 {
-
-	// generator table
-	uint64_t* _2GnxPinned;
-	uint64_t* _2GnyPinned;
-
-	uint64_t* GxPinned;
-	uint64_t* GyPinned;
-
 	uint64_t size = (uint64_t)GRP_SIZE;
-
-	CudaSafeCall(cudaMalloc((void**)&__2Gnx, 4 * sizeof(uint64_t)));
-	CudaSafeCall(cudaHostAlloc(&_2GnxPinned, 4 * sizeof(uint64_t), cudaHostAllocWriteCombined | cudaHostAllocMapped));
-
-	CudaSafeCall(cudaMalloc((void**)&__2Gny, 4 * sizeof(uint64_t)));
-	CudaSafeCall(cudaHostAlloc(&_2GnyPinned, 4 * sizeof(uint64_t), cudaHostAllocWriteCombined | cudaHostAllocMapped));
-
 	size_t TSIZE = (size / 2) * 4 * sizeof(uint64_t);
-	CudaSafeCall(cudaMalloc((void**)&_Gx, TSIZE));
-	CudaSafeCall(cudaHostAlloc(&GxPinned, TSIZE, cudaHostAllocWriteCombined | cudaHostAllocMapped));
 
-	CudaSafeCall(cudaMalloc((void**)&_Gy, TSIZE));
-	CudaSafeCall(cudaHostAlloc(&GyPinned, TSIZE, cudaHostAllocWriteCombined | cudaHostAllocMapped));
+	uint64_t _2GnxHost[4];
+	uint64_t _2GnyHost[4];
+	std::vector<uint64_t> GxHost((size / 2) * 4);
+	std::vector<uint64_t> GyHost((size / 2) * 4);
 
-
-	Point* Gn = new Point[size];
+	Point* Gn = new Point[size / 2];
 	Point g = secp->G;
 	Gn[0] = g;
 	g = secp->DoubleDirect(g);
 	Gn[1] = g;
-	for (int i = 2; i < size; i++) {
+	for (uint64_t i = 2; i < size / 2; i++) {
 		g = secp->AddDirect(g, secp->G);
 		Gn[i] = g;
 	}
-	// _2Gn = CPU_GRP_SIZE*G
+	// _2Gn = GRP_SIZE * G
 	Point _2Gn = secp->DoubleDirect(Gn[size / 2 - 1]);
 
-	int nbDigit = 4;
-	for (int i = 0; i < nbDigit; i++) {
-		_2GnxPinned[i] = _2Gn.x.bits64[i];
-		_2GnyPinned[i] = _2Gn.y.bits64[i];
+	for (int i = 0; i < 4; i++) {
+		_2GnxHost[i] = _2Gn.x.bits64[i];
+		_2GnyHost[i] = _2Gn.y.bits64[i];
 	}
-	for (int i = 0; i < size / 2; i++) {
-		for (int j = 0; j < nbDigit; j++) {
-			GxPinned[i * nbDigit + j] = Gn[i].x.bits64[j];
-			GyPinned[i * nbDigit + j] = Gn[i].y.bits64[j];
+	for (uint64_t i = 0; i < size / 2; i++) {
+		for (int j = 0; j < 4; j++) {
+			GxHost[i * 4 + j] = Gn[i].x.bits64[j];
+			GyHost[i * 4 + j] = Gn[i].y.bits64[j];
 		}
 	}
 
 	delete[] Gn;
 
-	CudaSafeCall(cudaMemcpy(__2Gnx, _2GnxPinned, 4 * sizeof(uint64_t), cudaMemcpyHostToDevice));
-	CudaSafeCall(cudaFreeHost(_2GnxPinned));
-	_2GnxPinned = NULL;
+	CudaSafeCall(cudaMalloc((void**)&__2Gnx, 4 * sizeof(uint64_t)));
+	CudaSafeCall(cudaMalloc((void**)&__2Gny, 4 * sizeof(uint64_t)));
+	CudaSafeCall(cudaMalloc((void**)&_Gx, TSIZE));
+	CudaSafeCall(cudaMalloc((void**)&_Gy, TSIZE));
 
-	CudaSafeCall(cudaMemcpy(__2Gny, _2GnyPinned, 4 * sizeof(uint64_t), cudaMemcpyHostToDevice));
-	CudaSafeCall(cudaFreeHost(_2GnyPinned));
-	_2GnyPinned = NULL;
-
-	CudaSafeCall(cudaMemcpy(_Gx, GxPinned, TSIZE, cudaMemcpyHostToDevice));
-	CudaSafeCall(cudaFreeHost(GxPinned));
-	GxPinned = NULL;
-
-	CudaSafeCall(cudaMemcpy(_Gy, GyPinned, TSIZE, cudaMemcpyHostToDevice));
-	CudaSafeCall(cudaFreeHost(GyPinned));
-	GyPinned = NULL;
+	CudaSafeCall(cudaMemcpy(__2Gnx, _2GnxHost, 4 * sizeof(uint64_t), cudaMemcpyHostToDevice));
+	CudaSafeCall(cudaMemcpy(__2Gny, _2GnyHost, 4 * sizeof(uint64_t), cudaMemcpyHostToDevice));
+	CudaSafeCall(cudaMemcpy(_Gx, GxHost.data(), TSIZE, cudaMemcpyHostToDevice));
+	CudaSafeCall(cudaMemcpy(_Gy, GyHost.data(), TSIZE, cudaMemcpyHostToDevice));
 
 	CudaSafeCall(cudaMemcpyToSymbol(_2Gnx, &__2Gnx, sizeof(uint64_t*)));
 	CudaSafeCall(cudaMemcpyToSymbol(_2Gny, &__2Gny, sizeof(uint64_t*)));
 	CudaSafeCall(cudaMemcpyToSymbol(Gx, &_Gx, sizeof(uint64_t*)));
 	CudaSafeCall(cudaMemcpyToSymbol(Gy, &_Gy, sizeof(uint64_t*)));
-
 }
 
 // ----------------------------------------------------------------------------
@@ -456,13 +440,19 @@ GPUEngine::~GPUEngine()
 	CudaSafeCall(cudaFreeHost(outputBufferPinned));
 	CudaSafeCall(cudaFree(outputBuffer));
 
-	CudaSafeCall(cudaFree(__2Gnx));
-	CudaSafeCall(cudaFree(__2Gny));
-	CudaSafeCall(cudaFree(_Gx));
-	CudaSafeCall(cudaFree(_Gy));
+	if (__2Gnx) CudaSafeCall(cudaFree(__2Gnx));
+	if (__2Gny) CudaSafeCall(cudaFree(__2Gny));
+	if (_Gx) CudaSafeCall(cudaFree(_Gx));
+	if (_Gy) CudaSafeCall(cudaFree(_Gy));
 
-	if (rKey)
+	if (inputKeyPinned) {
 		CudaSafeCall(cudaFreeHost(inputKeyPinned));
+		inputKeyPinned = nullptr;
+	}
+	if (syncEvent) {
+		CudaSafeCall(cudaEventDestroy((cudaEvent_t)syncEvent));
+		syncEvent = nullptr;
+	}
 }
 
 // ----------------------------------------------------------------------------
@@ -630,7 +620,7 @@ bool GPUEngine::SetKeys(Point* p)
 
 // ----------------------------------------------------------------------------
 
-bool GPUEngine::LaunchSEARCH_MODE_MA(std::vector<ITEM>& dataFound, bool spinWait)
+bool GPUEngine::LaunchSEARCH_MODE_MA(std::vector<ITEM>& dataFound, bool spinWait, bool relaunch)
 {
 
 	dataFound.clear();
@@ -641,15 +631,10 @@ bool GPUEngine::LaunchSEARCH_MODE_MA(std::vector<ITEM>& dataFound, bool spinWait
 	}
 	else {
 		// Use cudaMemcpyAsync to avoid default spin wait of cudaMemcpy wich takes 100% CPU
-		cudaEvent_t evt;
-		CudaSafeCall(cudaEventCreate(&evt));
+		cudaEvent_t evt = (cudaEvent_t)syncEvent;
 		CudaSafeCall(cudaMemcpyAsync(outputBufferPinned, outputBuffer, 4, cudaMemcpyDeviceToHost, 0));
 		CudaSafeCall(cudaEventRecord(evt, 0));
-		while (cudaEventQuery(evt) == cudaErrorNotReady) {
-			// Sleep 1 ms to free the CPU
-			Timer::SleepMillis(1);
-		}
-		CudaSafeCall(cudaEventDestroy(evt));
+		CudaSafeCall(cudaEventSynchronize(evt));
 	}
 
 	// Look for data found
@@ -658,26 +643,25 @@ bool GPUEngine::LaunchSEARCH_MODE_MA(std::vector<ITEM>& dataFound, bool spinWait
 		nbFound = maxFound;
 	}
 
-	// When can perform a standard copy, the kernel is eneded
-	CudaSafeCall(cudaMemcpy(outputBufferPinned, outputBuffer, nbFound * ITEM_SIZE_A + 4, cudaMemcpyDeviceToHost));
-
-	for (uint32_t i = 0; i < nbFound; i++) {
-
-		uint32_t* itemPtr = outputBufferPinned + (i * ITEM_SIZE_A32 + 1);
-		uint8_t* hash = (uint8_t*)(itemPtr + 2);
-		if (CheckBinary(hash, 20) > 0) {
-
-			ITEM it;
-			it.thId = itemPtr[0];
-			int16_t* ptr = (int16_t*)&(itemPtr[1]);
-			//it.endo = ptr[0] & 0x7FFF;
-			it.mode = (ptr[0] & 0x8000) != 0;
-			it.incr = ptr[1];
-			it.hash = (uint8_t*)(itemPtr + 2);
-			dataFound.push_back(it);
+	if (nbFound > 0) {
+		CudaSafeCall(cudaMemcpy(outputBufferPinned, outputBuffer, nbFound * ITEM_SIZE_A + 4, cudaMemcpyDeviceToHost));
+		for (uint32_t i = 0; i < nbFound; i++) {
+			uint32_t* itemPtr = outputBufferPinned + (i * ITEM_SIZE_A32 + 1);
+			uint8_t* hash = (uint8_t*)(itemPtr + 2);
+			if (CheckBinary(hash, 20) > 0) {
+				ITEM it;
+				it.thId = itemPtr[0];
+				uint16_t* ptr = (uint16_t*)&(itemPtr[1]);
+				it.mode = (ptr[0] & 0x8000) != 0;
+				it.incr = ptr[1];
+				it.hash = (uint8_t*)(itemPtr + 2);
+				dataFound.push_back(it);
+			}
 		}
 	}
-	return callKernelSEARCH_MODE_MA();
+	if (relaunch)
+		return callKernelSEARCH_MODE_MA();
+	return true;
 }
 
 // ----------------------------------------------------------------------------
@@ -693,15 +677,10 @@ bool GPUEngine::LaunchSEARCH_MODE_SA(std::vector<ITEM>& dataFound, bool spinWait
 	}
 	else {
 		// Use cudaMemcpyAsync to avoid default spin wait of cudaMemcpy wich takes 100% CPU
-		cudaEvent_t evt;
-		CudaSafeCall(cudaEventCreate(&evt));
+		cudaEvent_t evt = (cudaEvent_t)syncEvent;
 		CudaSafeCall(cudaMemcpyAsync(outputBufferPinned, outputBuffer, 4, cudaMemcpyDeviceToHost, 0));
 		CudaSafeCall(cudaEventRecord(evt, 0));
-		while (cudaEventQuery(evt) == cudaErrorNotReady) {
-			// Sleep 1 ms to free the CPU
-			Timer::SleepMillis(1);
-		}
-		CudaSafeCall(cudaEventDestroy(evt));
+		CudaSafeCall(cudaEventSynchronize(evt));
 	}
 
 	// Look for data found
@@ -716,7 +695,7 @@ bool GPUEngine::LaunchSEARCH_MODE_SA(std::vector<ITEM>& dataFound, bool spinWait
 			uint32_t* itemPtr = outputBufferPinned + (i * ITEM_SIZE_A32 + 1);
 			ITEM it;
 			it.thId = itemPtr[0];
-			int16_t* ptr = (int16_t*)&(itemPtr[1]);
+			uint16_t* ptr = (uint16_t*)&(itemPtr[1]);
 			it.mode = (ptr[0] & 0x8000) != 0;
 			it.incr = ptr[1];
 			it.hash = (uint8_t*)(itemPtr + 2);
@@ -730,7 +709,7 @@ bool GPUEngine::LaunchSEARCH_MODE_SA(std::vector<ITEM>& dataFound, bool spinWait
 
 // ----------------------------------------------------------------------------
 
-bool GPUEngine::LaunchSEARCH_MODE_MX(std::vector<ITEM>& dataFound, bool spinWait)
+bool GPUEngine::LaunchSEARCH_MODE_MX(std::vector<ITEM>& dataFound, bool spinWait, bool relaunch)
 {
 
 	dataFound.clear();
@@ -741,15 +720,10 @@ bool GPUEngine::LaunchSEARCH_MODE_MX(std::vector<ITEM>& dataFound, bool spinWait
 	}
 	else {
 		// Use cudaMemcpyAsync to avoid default spin wait of cudaMemcpy wich takes 100% CPU
-		cudaEvent_t evt;
-		CudaSafeCall(cudaEventCreate(&evt));
+		cudaEvent_t evt = (cudaEvent_t)syncEvent;
 		CudaSafeCall(cudaMemcpyAsync(outputBufferPinned, outputBuffer, 4, cudaMemcpyDeviceToHost, 0));
 		CudaSafeCall(cudaEventRecord(evt, 0));
-		while (cudaEventQuery(evt) == cudaErrorNotReady) {
-			// Sleep 1 ms to free the CPU
-			Timer::SleepMillis(1);
-		}
-		CudaSafeCall(cudaEventDestroy(evt));
+		CudaSafeCall(cudaEventSynchronize(evt));
 	}
 
 	// Look for data found
@@ -758,77 +732,68 @@ bool GPUEngine::LaunchSEARCH_MODE_MX(std::vector<ITEM>& dataFound, bool spinWait
 		nbFound = maxFound;
 	}
 
-	// When can perform a standard copy, the kernel is eneded
-	CudaSafeCall(cudaMemcpy(outputBufferPinned, outputBuffer, nbFound * ITEM_SIZE_X + 4, cudaMemcpyDeviceToHost));
+	if (nbFound > 0) {
+		CudaSafeCall(cudaMemcpy(outputBufferPinned, outputBuffer, nbFound * ITEM_SIZE_X + 4, cudaMemcpyDeviceToHost));
+		for (uint32_t i = 0; i < nbFound; i++) {
+			uint32_t* itemPtr = outputBufferPinned + (i * ITEM_SIZE_X32 + 1);
+			uint8_t* pubkey = (uint8_t*)(itemPtr + 2);
+			if (CheckBinary(pubkey, 32) > 0) {
+				ITEM it;
+				it.thId = itemPtr[0];
+				uint16_t* ptr = (uint16_t*)&(itemPtr[1]);
+				it.mode = (ptr[0] & 0x8000) != 0;
+				it.incr = ptr[1];
+				it.hash = (uint8_t*)(itemPtr + 2);
+				dataFound.push_back(it);
+			}
+		}
+	}
+	if (relaunch)
+		return callKernelSEARCH_MODE_MX();
+	return true;
+}
 
-	for (uint32_t i = 0; i < nbFound; i++) {
+// ----------------------------------------------------------------------------
 
-		uint32_t* itemPtr = outputBufferPinned + (i * ITEM_SIZE_X32 + 1);
-		uint8_t* pubkey = (uint8_t*)(itemPtr + 2);
+bool GPUEngine::LaunchSEARCH_MODE_SX(std::vector<ITEM>& dataFound, bool spinWait, bool relaunch)
+{
 
-		if (CheckBinary(pubkey, 32) > 0) {
+	dataFound.clear();
 
+	// Get the result
+	if (spinWait) {
+		CudaSafeCall(cudaMemcpy(outputBufferPinned, outputBuffer, outputSize, cudaMemcpyDeviceToHost));
+	}
+	else {
+		// Use cudaMemcpyAsync to avoid default spin wait of cudaMemcpy wich takes 100% CPU
+		cudaEvent_t evt = (cudaEvent_t)syncEvent;
+		CudaSafeCall(cudaMemcpyAsync(outputBufferPinned, outputBuffer, 4, cudaMemcpyDeviceToHost, 0));
+		CudaSafeCall(cudaEventRecord(evt, 0));
+		CudaSafeCall(cudaEventSynchronize(evt));
+	}
+
+	// Look for data found
+	uint32_t nbFound = outputBufferPinned[0];
+	if (nbFound > maxFound) {
+		nbFound = maxFound;
+	}
+
+	if (nbFound > 0) {
+		CudaSafeCall(cudaMemcpy(outputBufferPinned, outputBuffer, nbFound * ITEM_SIZE_X + 4, cudaMemcpyDeviceToHost));
+		for (uint32_t i = 0; i < nbFound; i++) {
+			uint32_t* itemPtr = outputBufferPinned + (i * ITEM_SIZE_X32 + 1);
 			ITEM it;
 			it.thId = itemPtr[0];
-			int16_t* ptr = (int16_t*)&(itemPtr[1]);
-			//it.endo = ptr[0] & 0x7FFF;
+			uint16_t* ptr = (uint16_t*)&(itemPtr[1]);
 			it.mode = (ptr[0] & 0x8000) != 0;
 			it.incr = ptr[1];
 			it.hash = (uint8_t*)(itemPtr + 2);
 			dataFound.push_back(it);
 		}
 	}
-	return callKernelSEARCH_MODE_MX();
-}
-
-// ----------------------------------------------------------------------------
-
-bool GPUEngine::LaunchSEARCH_MODE_SX(std::vector<ITEM>& dataFound, bool spinWait)
-{
-
-	dataFound.clear();
-
-	// Get the result
-	if (spinWait) {
-		CudaSafeCall(cudaMemcpy(outputBufferPinned, outputBuffer, outputSize, cudaMemcpyDeviceToHost));
-	}
-	else {
-		// Use cudaMemcpyAsync to avoid default spin wait of cudaMemcpy wich takes 100% CPU
-		cudaEvent_t evt;
-		CudaSafeCall(cudaEventCreate(&evt));
-		CudaSafeCall(cudaMemcpyAsync(outputBufferPinned, outputBuffer, 4, cudaMemcpyDeviceToHost, 0));
-		CudaSafeCall(cudaEventRecord(evt, 0));
-		while (cudaEventQuery(evt) == cudaErrorNotReady) {
-			// Sleep 1 ms to free the CPU
-			Timer::SleepMillis(1);
-		}
-		CudaSafeCall(cudaEventDestroy(evt));
-	}
-
-	// Look for data found
-	uint32_t nbFound = outputBufferPinned[0];
-	if (nbFound > maxFound) {
-		nbFound = maxFound;
-	}
-
-	// When can perform a standard copy, the kernel is eneded
-	CudaSafeCall(cudaMemcpy(outputBufferPinned, outputBuffer, nbFound * ITEM_SIZE_X + 4, cudaMemcpyDeviceToHost));
-
-	for (uint32_t i = 0; i < nbFound; i++) {
-
-		uint32_t* itemPtr = outputBufferPinned + (i * ITEM_SIZE_X32 + 1);
-		
-
-		ITEM it;
-		it.thId = itemPtr[0];
-		int16_t* ptr = (int16_t*)&(itemPtr[1]);
-		//it.endo = ptr[0] & 0x7FFF;
-		it.mode = (ptr[0] & 0x8000) != 0;
-		it.incr = ptr[1];
-		it.hash = (uint8_t*)(itemPtr + 2);
-		dataFound.push_back(it);
-	}
-	return callKernelSEARCH_MODE_SX();
+	if (relaunch)
+		return callKernelSEARCH_MODE_SX();
+	return true;
 }
 
 // ----------------------------------------------------------------------------
