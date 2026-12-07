@@ -1,5 +1,8 @@
 #include <cstdint>
 #include "KeyForge.h"
+#include <thread>
+#include <mutex>
+#include <condition_variable>
 #include "Random.h"
 #include "GmpUtil.h"
 #include "Base58.h"
@@ -891,8 +894,41 @@ void KeyForge::FindKeyGPU(TH_PARAM * ph)
 
 	counters[thId] = 0;
 
-	getGPUStartingKeys(tRangeStart, tRangeEnd, g->GetGroupSize(), nbThread, keys, p);
+	const int grpSize = g->GetGroupSize();
+	getGPUStartingKeys(tRangeStart, tRangeEnd, grpSize, nbThread, keys, p);
 	ok = g->SetKeys(p);
+
+	Point* nextP = nullptr;
+	Int* nextKeys = nullptr;
+	std::mutex pfMtx;
+	std::condition_variable pfCv;
+	bool pfReady = false;
+	bool pfStop = false;
+	std::thread pfThread;
+
+	if (rKey > 0) {
+		nextP = new Point[nbThread];
+		nextKeys = new Int[nbThread];
+		pfThread = std::thread([&]() {
+			static std::mutex rngMtx;
+			while (true) {
+				{
+					std::unique_lock<std::mutex> lk(pfMtx);
+					pfCv.wait(lk, [&]() { return !pfReady || pfStop || endOfSearch; });
+					if (pfStop || endOfSearch) break;
+				}
+				{
+					std::lock_guard<std::mutex> rlk(rngMtx);
+					getGPUStartingKeys(tRangeStart, tRangeEnd, grpSize, nbThread, nextKeys, nextP);
+				}
+				{
+					std::lock_guard<std::mutex> lk(pfMtx);
+					pfReady = true;
+				}
+				pfCv.notify_all();
+			}
+		});
+	}
 
 	ph->hasStarted = true;
 	ph->rKeyRequest = false;
@@ -956,8 +992,24 @@ void KeyForge::FindKeyGPU(TH_PARAM * ph)
 			counters[thId] += (uint64_t)(STEP_SIZE)*nbThread; // Point
 			if (doRKey) {
 				if (!endOfSearch) {
-					getGPUStartingKeys(tRangeStart, tRangeEnd, g->GetGroupSize(), nbThread, keys, p);
-					ok = g->SetKeys(p);
+					if (rKey > 0) {
+						{
+							std::unique_lock<std::mutex> lk(pfMtx);
+							pfCv.wait(lk, [&]() { return pfReady || endOfSearch; });
+							if (!endOfSearch) {
+								std::swap(keys, nextKeys);
+								std::swap(p, nextP);
+								pfReady = false;
+							}
+						}
+						pfCv.notify_all();
+					}
+					else {
+						getGPUStartingKeys(tRangeStart, tRangeEnd, grpSize, nbThread, keys, p);
+					}
+					if (!endOfSearch) {
+						ok = g->SetKeys(p);
+					}
 				}
 				ph->rKeyRequest = false;
 			}
@@ -977,6 +1029,16 @@ void KeyForge::FindKeyGPU(TH_PARAM * ph)
 
 	}
 
+	if (pfThread.joinable()) {
+		{
+			std::lock_guard<std::mutex> lk(pfMtx);
+			pfStop = true;
+		}
+		pfCv.notify_all();
+		pfThread.join();
+	}
+	delete[] nextKeys;
+	delete[] nextP;
 	delete[] keys;
 	delete[] p;
 	delete g;
